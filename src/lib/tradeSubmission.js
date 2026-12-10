@@ -31,14 +31,31 @@ export async function saveTradeOnce(db, session, input, key) {
       return { trade: existing.trade, replayed: true };
     }
     const { portfolioId, symbol, exchange, assetType, name, sector, isin, tradeType, quantity, price, brokerage, taxBrokerage, tradeDate } = input;
-    const instrument = await tx.instrument.upsert({
-      where: { symbol_exchange: { symbol: symbol.toUpperCase(), exchange } }, update: {},
-      create: { symbol: symbol.toUpperCase(), name: name || symbol.toUpperCase(), exchange, assetType, sector: sector || null, isin: isin || null },
+    const normalizedSymbol = symbol.toUpperCase();
+    const normalizedIsin = isin ? isin.toUpperCase() : null;
+    let instrument = await tx.instrument.findUnique({
+      where: { symbol_exchange: { symbol: normalizedSymbol, exchange } },
     });
+    if (!instrument) {
+      let safeIsin = normalizedIsin;
+      if (normalizedIsin) {
+        const isinHolder = await tx.instrument.findUnique({
+          where: { isin: normalizedIsin },
+          select: { id: true, symbol: true, exchange: true },
+        });
+        if (isinHolder && !(isinHolder.symbol === normalizedSymbol && isinHolder.exchange === exchange)) {
+          safeIsin = null;
+        }
+      }
+      instrument = await tx.instrument.upsert({
+        where: { symbol_exchange: { symbol: normalizedSymbol, exchange } }, update: {},
+        create: { symbol: normalizedSymbol, name: name || normalizedSymbol, exchange, assetType, sector: sector || null, isin: safeIsin },
+      });
+    }
     if (instrument.assetType !== assetType) throw new HttpError(400, 'Instrument asset type mismatch');
     const trade = await tx.trade.create({ data: { portfolioId, instrumentId: instrument.id, tradeType, quantity, price, brokerage, taxBrokerage, tradeDate: new Date(tradeDate) }, include: { instrument: true } });
     await tx.tradeSubmission.create({ data: { portfolioId, key, requestHash, tradeId: trade.id } });
     await reviseLedger(tx, portfolioId, tradeDate);
     return { trade, replayed: false };
-  });
+  }, { maxWait: 10000, timeout: 20000 });
 }

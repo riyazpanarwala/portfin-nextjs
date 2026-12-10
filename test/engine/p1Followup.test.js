@@ -113,3 +113,33 @@ test('replays return the existing trade without a second write or revision bump,
   const db = { $transaction: async callback => callback({ portfolio: { updateMany: async () => ({ count: 0 }) } }) };
   await assert.rejects(saveTradeOnce(db, { userId: 'other' }, input, 'test-submission-key'), e => e.status === 404);
 });
+
+test('saveTradeOnce clears conflicting ISIN when another listing already holds it', async () => {
+  let upsertArgs = null;
+  const createdInstrument = { id: 'inst-nse', symbol: 'NIFTYBEES', exchange: 'NSE', assetType: 'STOCK', isin: null };
+  const createdTrade = { id: 'trade-1', portfolioId: 'portfolio', instrumentId: 'inst-nse', instrument: createdInstrument };
+  const tx = {
+    portfolio: { updateMany: async () => ({ count: 1 }), update: async () => ({}) },
+    tradeSubmission: { findUnique: async () => null, create: async () => ({}) },
+    instrument: {
+      findUnique: async ({ where }) => {
+        if (where.symbol_exchange) return null;
+        if (where.isin === 'INF204KB14I2') return { id: 'inst-bse', symbol: 'NIFTYBEES', exchange: 'BSE' };
+        return null;
+      },
+      upsert: async args => { upsertArgs = args; return createdInstrument; },
+    },
+    trade: { create: async () => createdTrade },
+    snapshot: { updateMany: async () => ({}) },
+  };
+  const db = { $transaction: async callback => callback(tx) };
+  const result = await saveTradeOnce(
+    db,
+    { userId: 'owner' },
+    { ...input, symbol: 'NIFTYBEES', exchange: 'NSE', isin: 'INF204KB14I2' },
+    'test-submission-key-2',
+  );
+  assert.equal(result.replayed, false);
+  assert.equal(result.trade.id, 'trade-1');
+  assert.equal(upsertArgs.create.isin, null);
+});
